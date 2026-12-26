@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAuth } from "@/lib/security/auth-guard";
+import { dbQueryOne } from "@/lib/db/pool";
 
 export async function POST(
   request: Request,
@@ -7,42 +8,23 @@ export async function POST(
 ) {
   const auth = await requireAuth(request);
   if (auth.error) return auth.error;
-  const { user, supabase } = auth.ctx;
+  const { user } = auth.ctx;
   const { id } = await params;
 
   const body = await request.json().catch(() => ({}));
-  const updates: Record<string, unknown> = {
-    user_id: user.id,
-    job_id: id,
-    updated_at: new Date().toISOString(),
-  };
-  if (typeof body.is_saved === "boolean") updates.is_saved = body.is_saved;
-  if (typeof body.is_dismissed === "boolean") updates.is_dismissed = body.is_dismissed;
+  const isSaved = typeof body.is_saved === "boolean" ? body.is_saved : null;
+  const isDismissed = typeof body.is_dismissed === "boolean" ? body.is_dismissed : null;
 
-  const { data: existing } = await supabase
-    .from("job_matches")
-    .select("id, match_score")
-    .eq("user_id", user.id)
-    .eq("job_id", id)
-    .maybeSingle();
+  const match = await dbQueryOne(
+    `INSERT INTO public.job_matches (user_id, job_id, match_score, is_saved, is_dismissed)
+     VALUES ($1, $2, 0, COALESCE($3, false), COALESCE($4, false))
+     ON CONFLICT (user_id, job_id) DO UPDATE SET
+       is_saved = COALESCE($3, public.job_matches.is_saved),
+       is_dismissed = COALESCE($4, public.job_matches.is_dismissed),
+       updated_at = now()
+     RETURNING *`,
+    [user.id, id, isSaved, isDismissed]
+  );
 
-  if (existing) {
-    const { data, error } = await supabase
-      .from("job_matches")
-      .update(updates)
-      .eq("id", existing.id)
-      .eq("user_id", user.id)
-      .select("*")
-      .single();
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ match: data });
-  }
-
-  const { data, error } = await supabase
-    .from("job_matches")
-    .insert({ ...updates, match_score: 0 })
-    .select("*")
-    .single();
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ match: data });
+  return NextResponse.json({ match });
 }

@@ -3,13 +3,12 @@ import { NextResponse } from "next/server";
 import { requireAuth } from "@/lib/security/auth-guard";
 import { getAppUrl, isLinkedInOAuthConfigured } from "@/lib/env";
 import { encryptSecret } from "@/lib/security/encryption";
+import { dbQuery } from "@/lib/db/pool";
 
 export async function GET(request: Request) {
   const auth = await requireAuth(request);
-  if (auth.error) {
-    return NextResponse.redirect(`${getAppUrl()}/login`);
-  }
-  const { user, supabase } = auth.ctx;
+  if (auth.error) return NextResponse.redirect(`${getAppUrl()}/login`);
+  const { user } = auth.ctx;
 
   const { searchParams } = new URL(request.url);
   const code = searchParams.get("code");
@@ -21,10 +20,7 @@ export async function GET(request: Request) {
     return NextResponse.redirect(`${getAppUrl()}/integrations?error=linkedin_state_invalid`);
   }
 
-  const redirectUri =
-    process.env.LINKEDIN_REDIRECT_URI ||
-    `${getAppUrl()}/api/integrations/linkedin/callback`;
-
+  const redirectUri = process.env.LINKEDIN_REDIRECT_URI || `${getAppUrl()}/api/integrations/linkedin/callback`;
   const tokenRes = await fetch("https://www.linkedin.com/oauth/v2/accessToken", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -36,14 +32,10 @@ export async function GET(request: Request) {
       redirect_uri: redirectUri,
     }),
   });
-
-  if (!tokenRes.ok) {
-    return NextResponse.redirect(`${getAppUrl()}/integrations?error=linkedin_token_failed`);
-  }
+  if (!tokenRes.ok) return NextResponse.redirect(`${getAppUrl()}/integrations?error=linkedin_token_failed`);
 
   const tokenJson = await tokenRes.json();
   const accessToken = String(tokenJson.access_token || "");
-
   let profileLabel = "LinkedIn Account";
   if (accessToken) {
     const meRes = await fetch("https://api.linkedin.com/v2/userinfo", {
@@ -56,23 +48,17 @@ export async function GET(request: Request) {
   }
 
   let encrypted: string | null = null;
-  try {
-    encrypted = encryptSecret(JSON.stringify({ access_token: accessToken }));
-  } catch {
-    encrypted = null;
-  }
+  try { encrypted = encryptSecret(JSON.stringify({ access_token: accessToken })); } catch { encrypted = null; }
 
-  await supabase.from("integrations").upsert(
-    {
-      user_id: user.id,
-      provider: "linkedin",
-      account_label: profileLabel,
-      encrypted_credentials: encrypted,
-      scopes: ["openid", "profile", "email"],
-      connection_status: "connected",
-      last_synced_at: new Date().toISOString(),
-    },
-    { onConflict: "user_id,provider" }
+  await dbQuery(
+    `INSERT INTO public.integrations (user_id, provider, account_label, encrypted_credentials, scopes, connection_status, last_synced_at)
+     VALUES ($1, 'linkedin', $2, $3, ARRAY['openid','profile','email'], 'connected', now())
+     ON CONFLICT (user_id, provider) DO UPDATE SET
+       account_label = EXCLUDED.account_label,
+       encrypted_credentials = COALESCE(EXCLUDED.encrypted_credentials, public.integrations.encrypted_credentials),
+       connection_status = 'connected',
+       last_synced_at = now()`,
+    [user.id, profileLabel, encrypted]
   );
 
   const response = NextResponse.redirect(`${getAppUrl()}/integrations?connected=linkedin`);

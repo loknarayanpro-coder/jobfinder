@@ -4,7 +4,7 @@ import React, { useState, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { BriefcaseBusiness, Loader2 } from "lucide-react";
-import { createClient } from "@/lib/supabase/client";
+import { authClient } from "@/lib/auth/client";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/controls";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,31 +13,27 @@ function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const next = searchParams.get("next") || "/dashboard";
+  const safeNext = next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(
-    searchParams.get("error") === "supabase_not_configured"
-      ? "Supabase environment variables are missing. Add them to .env.local first."
-      : null
-  );
+  const [error, setError] = useState<string | null>(null);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError(null);
     try {
-      const supabase = createClient();
-      const { error: authErr } = await supabase.auth.signInWithPassword({
+      const { error: authErr } = await authClient.signIn.email({
         email: email.trim(),
         password,
       });
       if (authErr) {
-        setError(authErr.message);
+        setError(authErr.message || "Invalid email or password.");
         return;
       }
-      router.push(next.startsWith("/") ? next : "/dashboard");
+      router.push(safeNext);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to sign in.");
@@ -49,14 +45,10 @@ function LoginForm() {
   const handleGoogleLogin = async () => {
     setError(null);
     try {
-      const supabase = createClient();
-      const { error: authErr } = await supabase.auth.signInWithOAuth({
+      await authClient.signIn.social({
         provider: "google",
-        options: {
-          redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`,
-        },
+        callbackURL: `${window.location.origin}${safeNext}`,
       });
-      if (authErr) setError(authErr.message);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Google sign-in unavailable.");
     }
@@ -78,7 +70,7 @@ function LoginForm() {
           <CardHeader>
             <CardTitle>Sign in to your account</CardTitle>
             <CardDescription>
-              Access your private career profile, AI agent, and application tracker.
+              Powered by Neon Auth — access your private profile, AI agent & tracker.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -91,34 +83,17 @@ function LoginForm() {
             <form onSubmit={handleLogin} className="space-y-4">
               <div className="space-y-2">
                 <Label htmlFor="email">Email</Label>
-                <Input
-                  id="email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                />
+                <Input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
               </div>
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <Label htmlFor="password">Password</Label>
-                  <Link
-                    href="/forgot-password"
-                    className="text-xs font-medium text-emerald-700 hover:underline"
-                  >
+                  <Link href="/forgot-password" className="text-xs font-medium text-emerald-700 hover:underline">
                     Forgot password?
                   </Link>
                 </div>
-                <Input
-                  id="password"
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your password"
-                />
+                <Input id="password" type="password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Enter your password" />
               </div>
 
               <Button type="submit" className="w-full" disabled={loading}>
@@ -136,12 +111,7 @@ function LoginForm() {
               </div>
             </div>
 
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full"
-              onClick={handleGoogleLogin}
-            >
+            <Button type="button" variant="outline" className="w-full" onClick={handleGoogleLogin}>
               Continue with Google
             </Button>
 

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireAuth } from "@/lib/security/auth-guard";
 import { generateResumePdf } from "@/lib/resume/pdf-generator";
+import { dbQuery, dbQueryOne } from "@/lib/db/pool";
 import type { StructuredResumeData } from "@/types/database";
 
 export async function GET(
@@ -9,27 +10,20 @@ export async function GET(
 ) {
   const auth = await requireAuth(request);
   if (auth.error) return auth.error;
-  const { user, supabase } = auth.ctx;
+  const { user } = auth.ctx;
   const { id } = await params;
 
-  const { data: resume, error } = await supabase
-    .from("resumes")
-    .select("*")
-    .eq("id", id)
-    .eq("user_id", user.id)
-    .maybeSingle();
+  const [resume, profile] = await Promise.all([
+    dbQueryOne<any>(
+      "SELECT id, title, structured_data FROM public.resumes WHERE id = $1 AND user_id = $2",
+      [id, user.id]
+    ),
+    dbQueryOne<any>("SELECT * FROM public.profiles WHERE user_id = $1", [user.id]),
+  ]);
 
-  if (error || !resume) {
-    return NextResponse.json({ error: "Resume not found" }, { status: 404 });
-  }
+  if (!resume) return NextResponse.json({ error: "Resume not found" }, { status: 404 });
 
   const structured = (resume.structured_data ?? {}) as StructuredResumeData;
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("*")
-    .eq("user_id", user.id)
-    .maybeSingle();
-
   const pdfInput: StructuredResumeData = {
     fullName: structured.fullName || profile?.full_name || "Candidate",
     email: structured.email || profile?.email || user.email || "",
@@ -44,12 +38,8 @@ export async function GET(
     skills: structured.skills?.length ? structured.skills : [],
     projects: structured.projects?.length ? structured.projects : profile?.projects ?? [],
     internships: structured.internships?.length ? structured.internships : profile?.internships ?? [],
-    workExperience: structured.workExperience?.length
-      ? structured.workExperience
-      : profile?.work_experience ?? [],
-    certifications: structured.certifications?.length
-      ? structured.certifications
-      : profile?.certifications ?? [],
+    workExperience: structured.workExperience?.length ? structured.workExperience : profile?.work_experience ?? [],
+    certifications: structured.certifications?.length ? structured.certifications : profile?.certifications ?? [],
   };
 
   const pdfBytes = await generateResumePdf(pdfInput);
@@ -71,33 +61,38 @@ export async function PATCH(
 ) {
   const auth = await requireAuth(request);
   if (auth.error) return auth.error;
-  const { user, supabase } = auth.ctx;
+  const { user } = auth.ctx;
   const { id } = await params;
 
   const body = await request.json().catch(() => ({}));
-  const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
-  if (typeof body.title === "string") updates.title = body.title.slice(0, 150);
+  const sets: string[] = ["updated_at = now()"];
+  const vals: unknown[] = [id, user.id];
+  let idx = 3;
+
+  if (typeof body.title === "string") {
+    vals.push(body.title.slice(0, 150));
+    sets.push(`title = $${idx++}`);
+  }
   if (body.structured_data && typeof body.structured_data === "object") {
-    updates.structured_data = body.structured_data;
+    vals.push(JSON.stringify(body.structured_data));
+    sets.push(`structured_data = $${idx++}::jsonb`);
   }
   if (typeof body.verified_by_user === "boolean") {
-    updates.verified_by_user = body.verified_by_user;
+    vals.push(body.verified_by_user);
+    sets.push(`verified_by_user = $${idx++}`);
   }
-  if (typeof body.is_primary === "boolean" && body.is_primary) {
-    await supabase.from("resumes").update({ is_primary: false }).eq("user_id", user.id);
-    updates.is_primary = true;
+  if (body.is_primary === true) {
+    await dbQuery("UPDATE public.resumes SET is_primary = false WHERE user_id = $1", [user.id]);
+    sets.push("is_primary = true");
   }
 
-  const { data, error } = await supabase
-    .from("resumes")
-    .update(updates)
-    .eq("id", id)
-    .eq("user_id", user.id)
-    .select("*")
-    .single();
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ resume: data });
+  const resume = await dbQueryOne(
+    `UPDATE public.resumes SET ${sets.join(", ")} WHERE id = $1 AND user_id = $2
+     RETURNING id, title, structured_data, provenance_map, version, is_primary, verified_by_user, updated_at`,
+    vals
+  );
+  if (!resume) return NextResponse.json({ error: "Resume not found" }, { status: 404 });
+  return NextResponse.json({ resume });
 }
 
 export async function DELETE(
@@ -106,26 +101,7 @@ export async function DELETE(
 ) {
   const auth = await requireAuth(request);
   if (auth.error) return auth.error;
-  const { user, supabase } = auth.ctx;
   const { id } = await params;
-
-  const { data: existing } = await supabase
-    .from("resumes")
-    .select("file_path")
-    .eq("id", id)
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (existing?.file_path) {
-    await supabase.storage.from("resumes").remove([existing.file_path]);
-  }
-
-  const { error } = await supabase
-    .from("resumes")
-    .delete()
-    .eq("id", id)
-    .eq("user_id", user.id);
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  await dbQuery("DELETE FROM public.resumes WHERE id = $1 AND user_id = $2", [id, auth.ctx.user.id]);
   return NextResponse.json({ deleted: true });
 }

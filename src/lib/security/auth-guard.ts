@@ -1,24 +1,22 @@
 import { NextResponse } from "next/server";
-import type { User } from "@supabase/supabase-js";
-import { createServerSupabaseClient } from "@/lib/supabase/server";
-import { isSupabaseConfigured, getAppUrl } from "@/lib/env";
+import { auth } from "@/lib/auth/server";
+import { ensureUserProvisioned, type AuthUserLike } from "@/lib/auth/provision";
+import { getAppUrl, isDatabaseConfigured, isNeonAuthConfigured } from "@/lib/env";
 import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
 
 export interface AuthContext {
-  user: User;
+  user: AuthUserLike;
   isAdmin: boolean;
-  supabase: Awaited<ReturnType<typeof createServerSupabaseClient>>;
 }
 
-export function isUserAdmin(user: User | null | undefined): boolean {
+export function isUserAdmin(user: AuthUserLike | null | undefined): boolean {
   if (!user) return false;
-  // Strictly read app_metadata — NEVER user_metadata (user-editable!)
-  return user.app_metadata?.role === "admin";
+  return user.role === "admin";
 }
 
 export function verifySameOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
-  if (!origin) return true; // Non-browser / same-origin fetch without Origin header
+  if (!origin) return true;
   const allowedOrigin = new URL(getAppUrl()).origin;
   try {
     const reqOrigin = new URL(origin).origin;
@@ -35,13 +33,13 @@ export async function requireAuth(
   request?: Request,
   options?: { rateLimit?: number; windowSeconds?: number; requireAdmin?: boolean }
 ): Promise<{ ctx: AuthContext; error: null } | { ctx: null; error: NextResponse }> {
-  if (!isSupabaseConfigured()) {
+  if (!isDatabaseConfigured() || !isNeonAuthConfigured()) {
     return {
       ctx: null,
       error: NextResponse.json(
         {
-          error: "Supabase is not configured. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to .env.local.",
-          code: "SUPABASE_NOT_CONFIGURED",
+          error: "Neon database or Neon Auth environment variables are missing.",
+          code: "NEON_NOT_CONFIGURED",
         },
         { status: 503 }
       ),
@@ -81,18 +79,17 @@ export async function requireAuth(
     }
   }
 
-  const supabase = await createServerSupabaseClient();
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
+  const { data: session, error } = await auth.getSession();
+  const user = session?.user as AuthUserLike | undefined;
 
-  if (error || !user) {
+  if (error || !user?.id) {
     return {
       ctx: null,
       error: NextResponse.json({ error: "Authentication required" }, { status: 401 }),
     };
   }
+
+  await ensureUserProvisioned(user);
 
   const admin = isUserAdmin(user);
   if (options?.requireAdmin && !admin) {
@@ -103,7 +100,7 @@ export async function requireAuth(
   }
 
   return {
-    ctx: { user, isAdmin: admin, supabase },
+    ctx: { user, isAdmin: admin },
     error: null,
   };
 }

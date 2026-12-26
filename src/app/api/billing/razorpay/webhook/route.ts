@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { hmacSha256Hex, timingSafeEqualHex } from "@/lib/security/encryption";
-import { isServiceRoleConfigured } from "@/lib/env";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { dbQuery, isDatabaseConfigured } from "@/lib/db/pool";
 
 export async function POST(request: Request) {
   const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
@@ -9,37 +8,27 @@ export async function POST(request: Request) {
   if (!secret || !signature) {
     return NextResponse.json({ error: "Webhook secret or signature missing." }, { status: 400 });
   }
-
   const rawBody = await request.text();
-  const expected = hmacSha256Hex(rawBody, secret);
-  if (!timingSafeEqualHex(expected, signature)) {
+  if (!timingSafeEqualHex(hmacSha256Hex(rawBody, secret), signature)) {
     return NextResponse.json({ error: "Invalid webhook signature." }, { status: 401 });
   }
 
-  if (!isServiceRoleConfigured()) {
-    return NextResponse.json({ received: true, note: "Admin client unavailable" });
+  if (isDatabaseConfigured()) {
+    const event = JSON.parse(rawBody);
+    const entity = event?.payload?.payment?.entity;
+    const userId = entity?.notes?.user_id;
+    const planCode = entity?.notes?.plan_code;
+    if (event.event === "payment.captured" && userId && (planCode === "pro" || planCode === "premium")) {
+      await dbQuery(
+        `INSERT INTO public.subscriptions (user_id, plan_code, status, razorpay_order_id, razorpay_payment_id, current_period_start, current_period_end)
+         VALUES ($1,$2,'active',$3,$4,now(),now() + interval '30 days')
+         ON CONFLICT (user_id) DO UPDATE SET
+           plan_code = EXCLUDED.plan_code, status = 'active',
+           razorpay_order_id = EXCLUDED.razorpay_order_id, razorpay_payment_id = EXCLUDED.razorpay_payment_id,
+           current_period_start = now(), current_period_end = now() + interval '30 days', updated_at = now()`,
+        [userId, planCode, entity.order_id, entity.id]
+      );
+    }
   }
-
-  const event = JSON.parse(rawBody);
-  const admin = createAdminClient();
-  const entity = event?.payload?.payment?.entity;
-  const userId = entity?.notes?.user_id;
-  const planCode = entity?.notes?.plan_code;
-
-  if (event.event === "payment.captured" && userId && (planCode === "pro" || planCode === "premium")) {
-    await admin.from("subscriptions").upsert(
-      {
-        user_id: userId,
-        plan_code: planCode,
-        status: "active",
-        razorpay_order_id: entity.order_id,
-        razorpay_payment_id: entity.id,
-        current_period_start: new Date().toISOString(),
-        current_period_end: new Date(Date.now() + 30 * 86400000).toISOString(),
-      },
-      { onConflict: "user_id" }
-    );
-  }
-
   return NextResponse.json({ received: true });
 }

@@ -1,21 +1,13 @@
 /**
- * Server-side environment configuration check.
+ * Server-side environment configuration checks.
  * NEVER import server-only secrets into client components.
  */
-export function isSupabaseConfigured(): boolean {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  return Boolean(
-    url &&
-      anon &&
-      !url.includes("YOUR_PROJECT_REF") &&
-      url.startsWith("http")
-  );
+export function isDatabaseConfigured(): boolean {
+  return Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith("postgres"));
 }
 
-export function isServiceRoleConfigured(): boolean {
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  return Boolean(key && !key.startsWith("your-supabase-"));
+export function isNeonAuthConfigured(): boolean {
+  return Boolean(process.env.NEON_AUTH_BASE_URL && process.env.NEON_AUTH_BASE_URL.startsWith("http"));
 }
 
 export function isOpenAIConfigured(): boolean {
@@ -65,8 +57,8 @@ export function getAppUrl(): string {
 
 export function getSystemStatusSummary() {
   return {
-    supabase: isSupabaseConfigured(),
-    supabaseAdmin: isServiceRoleConfigured(),
+    neonPostgres: isDatabaseConfigured(),
+    neonAuth: isNeonAuthConfigured(),
     openai: isOpenAIConfigured(),
     redis: isRedisConfigured(),
     resend: isResendConfigured(),

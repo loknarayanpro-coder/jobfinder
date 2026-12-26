@@ -1,22 +1,15 @@
 import { NextResponse } from "next/server";
 import { requireAuth } from "@/lib/security/auth-guard";
 import { checkQuota, incrementDailyUsage } from "@/lib/billing/plan-guard";
-import { isServiceRoleConfigured } from "@/lib/env";
 import { recomputeMatchesForUser, runJobSourcesSync } from "@/lib/jobs/service";
 import { enqueueJob, QUEUE_NAMES } from "@/lib/queues/bullmq";
 import { recordAuditLog } from "@/lib/security/audit";
+import { dbQuery } from "@/lib/db/pool";
 
 export async function POST(request: Request) {
   const auth = await requireAuth(request, { rateLimit: 10 });
   if (auth.error) return auth.error;
-  const { user, supabase } = auth.ctx;
-
-  if (!isServiceRoleConfigured()) {
-    return NextResponse.json(
-      { error: "SUPABASE_SERVICE_ROLE_KEY is required on the server to ingest and normalize job listings." },
-      { status: 503 }
-    );
-  }
+  const { user } = auth.ctx;
 
   const quota = await checkQuota(user.id, "job_search");
   if (!quota.allowed) {
@@ -40,11 +33,7 @@ export async function POST(request: Request) {
       `sync-${user.id}-${Date.now()}`
     );
     if (queued.queued) {
-      await enqueueJob(
-        QUEUE_NAMES.JOB_MATCHING,
-        { type: "match_user", userId: user.id },
-        `match-${user.id}-${Date.now()}`
-      );
+      await enqueueJob(QUEUE_NAMES.JOB_MATCHING, { type: "match_user", userId: user.id }, `match-${user.id}-${Date.now()}`);
       return NextResponse.json({ mode: "queued", jobId: queued.jobId }, { status: 202 });
     }
   }
@@ -53,16 +42,15 @@ export async function POST(request: Request) {
     const syncResult = await runJobSourcesSync({ sourceId, query });
     const matchResult = await recomputeMatchesForUser(user.id);
 
-    await supabase.from("agent_activity_logs").insert({
-      user_id: user.id,
-      action: "jobs.sync",
-      status: "success",
-      description: `Synced ${syncResult.totalUpserted} real job listings across ${syncResult.results.length} sources and scored ${matchResult.matchedCount} matches (${matchResult.highMatchCount} above threshold).`,
-      metadata: {
-        totalFetched: syncResult.totalFetched,
-        highMatchCount: matchResult.highMatchCount,
-      },
-    });
+    await dbQuery(
+      `INSERT INTO public.agent_activity_logs (user_id, action, status, description, metadata)
+       VALUES ($1, 'jobs.sync', 'success', $2, $3::jsonb)`,
+      [
+        user.id,
+        `Synced ${syncResult.totalUpserted} real job listings across ${syncResult.results.length} sources and scored ${matchResult.matchedCount} matches (${matchResult.highMatchCount} above threshold).`,
+        JSON.stringify({ totalFetched: syncResult.totalFetched, highMatchCount: matchResult.highMatchCount }),
+      ]
+    );
 
     await recordAuditLog({
       userId: user.id,
@@ -72,15 +60,8 @@ export async function POST(request: Request) {
       metadata: { totalUpserted: syncResult.totalUpserted },
     });
 
-    return NextResponse.json({
-      mode: "sync",
-      ...syncResult,
-      ...matchResult,
-    });
+    return NextResponse.json({ mode: "sync", ...syncResult, ...matchResult });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Job sync failed." },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Job sync failed." }, { status: 500 });
   }
 }

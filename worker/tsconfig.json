@@ -14,5 +14,6 @@
     },
     "baseUrl": "."
   },
-  "include": ["./**/*.ts", "../src/lib/**/*.ts", "../src/types/**/*.ts", "../src/types/**/*.d.ts"]
+  "include": ["./**/*.ts", "../src/lib/**/*.ts", "../src/types/**/*.ts", "../src/types/**/*.d.ts"],
+  "exclude": ["../src/lib/auth/**", "../src/lib/security/auth-guard.ts"]
 }

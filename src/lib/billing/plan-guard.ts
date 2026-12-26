@@ -1,5 +1,4 @@
-import { createAdminClient } from "@/lib/supabase/admin";
-import { isServiceRoleConfigured, isSupabaseConfigured } from "@/lib/env";
+import { dbQuery, dbQueryOne, isDatabaseConfigured } from "@/lib/db/pool";
 import type { PlanCode, PlanLimits } from "@/types/database";
 
 const SAFE_FALLBACK_FREE: PlanLimits = {
@@ -20,37 +19,31 @@ function todayPeriodKey(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-/**
- * Fetches dynamic plan limits from the database (never hardcoded in frontend).
- */
 export async function getUserPlanAndLimits(userId: string): Promise<{
   planCode: PlanCode;
   limits: PlanLimits;
   status: string;
 }> {
-  if (!isSupabaseConfigured() || !isServiceRoleConfigured()) {
+  if (!isDatabaseConfigured()) {
     return { planCode: "free", limits: SAFE_FALLBACK_FREE, status: "active" };
   }
-  const admin = createAdminClient();
-  const { data: sub } = await admin
-    .from("subscriptions")
-    .select("plan_code, status")
-    .eq("user_id", userId)
-    .maybeSingle();
+  const sub = await dbQueryOne<{ plan_code: string; status: string }>(
+    "SELECT plan_code, status FROM public.subscriptions WHERE user_id = $1",
+    [userId]
+  );
 
   const planCode = ((sub?.status === "active" || sub?.status === "trialing"
     ? sub?.plan_code
     : "free") || "free") as PlanCode;
 
-  const { data: limits } = await admin
-    .from("plan_limits")
-    .select("*")
-    .eq("plan_code", planCode)
-    .maybeSingle();
+  const limits = await dbQueryOne<PlanLimits>(
+    "SELECT * FROM public.plan_limits WHERE plan_code = $1",
+    [planCode]
+  );
 
   return {
     planCode,
-    limits: (limits as PlanLimits) ?? SAFE_FALLBACK_FREE,
+    limits: limits ?? SAFE_FALLBACK_FREE,
     status: sub?.status ?? "active",
   };
 }
@@ -59,38 +52,29 @@ export async function getDailyUsage(
   userId: string,
   metric: "job_search" | "ai_request" | "application_auto" | "resume_generation"
 ): Promise<number> {
-  if (!isSupabaseConfigured() || !isServiceRoleConfigured()) return 0;
-  const admin = createAdminClient();
-  const { data } = await admin
-    .from("usage_records")
-    .select("count")
-    .eq("user_id", userId)
-    .eq("metric", metric)
-    .eq("period_key", todayPeriodKey())
-    .maybeSingle();
-  return data?.count ?? 0;
+  if (!isDatabaseConfigured()) return 0;
+  const row = await dbQueryOne<{ count: number }>(
+    `SELECT count FROM public.usage_records
+     WHERE user_id = $1 AND metric = $2 AND period_key = $3`,
+    [userId, metric, todayPeriodKey()]
+  );
+  return row?.count ?? 0;
 }
 
 export async function incrementDailyUsage(
   userId: string,
   metric: "job_search" | "ai_request" | "application_auto" | "resume_generation"
 ): Promise<number> {
-  if (!isSupabaseConfigured() || !isServiceRoleConfigured()) return 0;
-  const admin = createAdminClient();
-  const periodKey = todayPeriodKey();
-  const current = await getDailyUsage(userId, metric);
-  const next = current + 1;
-  await admin.from("usage_records").upsert(
-    {
-      user_id: userId,
-      metric,
-      period_key: periodKey,
-      count: next,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: "user_id,metric,period_key" }
+  if (!isDatabaseConfigured()) return 0;
+  const rows = await dbQuery<{ count: number }>(
+    `INSERT INTO public.usage_records (user_id, metric, period_key, count, updated_at)
+     VALUES ($1, $2, $3, 1, now())
+     ON CONFLICT (user_id, metric, period_key)
+     DO UPDATE SET count = public.usage_records.count + 1, updated_at = now()
+     RETURNING count`,
+    [userId, metric, todayPeriodKey()]
   );
-  return next;
+  return rows[0]?.count ?? 1;
 }
 
 export async function checkQuota(

@@ -1,5 +1,4 @@
-import { createAdminClient } from "@/lib/supabase/admin";
-import { isServiceRoleConfigured, isSupabaseConfigured } from "@/lib/env";
+import { dbQuery, isDatabaseConfigured } from "@/lib/db/pool";
 
 const REDACTED_KEYS = new Set([
   "password",
@@ -18,9 +17,6 @@ const REDACTED_KEYS = new Set([
   "credit_card",
 ]);
 
-/**
- * Recursively strips sensitive keys before persisting or logging metadata.
- */
 export function sanitizeMetadata(
   input: Record<string, unknown> | undefined | null
 ): Record<string, unknown> {
@@ -57,18 +53,21 @@ export async function recordAuditLog(params: {
   resourceId?: string | null;
   metadata?: Record<string, unknown>;
 }): Promise<void> {
-  if (!isSupabaseConfigured() || !isServiceRoleConfigured()) return;
+  if (!isDatabaseConfigured()) return;
   try {
-    const admin = createAdminClient();
-    await admin.from("audit_logs").insert({
-      user_id: params.userId ?? null,
-      actor_type: params.actorType,
-      action: params.action,
-      resource_type: params.resourceType,
-      resource_id: params.resourceId ?? null,
-      metadata: sanitizeMetadata(params.metadata),
-    });
+    await dbQuery(
+      `INSERT INTO public.audit_logs (user_id, actor_type, action, resource_type, resource_id, metadata)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+      [
+        params.userId ?? null,
+        params.actorType,
+        params.action,
+        params.resourceType,
+        params.resourceId ?? null,
+        JSON.stringify(sanitizeMetadata(params.metadata)),
+      ]
+    );
   } catch {
-    // Audit write failures must not break user transactions
+    // Non-fatal
   }
 }

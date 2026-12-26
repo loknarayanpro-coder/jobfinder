@@ -1,26 +1,22 @@
 import { NextResponse } from "next/server";
 import { requireAuth } from "@/lib/security/auth-guard";
 import { jobPreferencesSchema } from "@/lib/validation/schemas";
+import { dbQueryOne } from "@/lib/db/pool";
 
 export async function GET(request: Request) {
   const auth = await requireAuth(request);
   if (auth.error) return auth.error;
-  const { user, supabase } = auth.ctx;
-
-  const { data, error } = await supabase
-    .from("job_preferences")
-    .select("*")
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ preferences: data });
+  const preferences = await dbQueryOne(
+    "SELECT * FROM public.job_preferences WHERE user_id = $1",
+    [auth.ctx.user.id]
+  );
+  return NextResponse.json({ preferences });
 }
 
 export async function PATCH(request: Request) {
   const auth = await requireAuth(request);
   if (auth.error) return auth.error;
-  const { user, supabase } = auth.ctx;
+  const { user } = auth.ctx;
 
   const body = await request.json().catch(() => null);
   const parsed = jobPreferencesSchema.safeParse(body);
@@ -31,19 +27,21 @@ export async function PATCH(request: Request) {
     );
   }
 
-  const { data, error } = await supabase
-    .from("job_preferences")
-    .upsert(
-      {
-        user_id: user.id,
-        ...parsed.data,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "user_id" }
-    )
-    .select("*")
-    .single();
+  const jsonCols = new Set(["matching_weights", "notification_preferences"]);
+  const sets: string[] = ["updated_at = now()"];
+  const vals: unknown[] = [user.id];
+  let idx = 2;
+  for (const [k, v] of Object.entries(parsed.data)) {
+    if (v !== undefined) {
+      vals.push(jsonCols.has(k) ? JSON.stringify(v) : v);
+      sets.push(`${k} = $${idx}${jsonCols.has(k) ? "::jsonb" : ""}`);
+      idx++;
+    }
+  }
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ preferences: data });
+  const preferences = await dbQueryOne(
+    `UPDATE public.job_preferences SET ${sets.join(", ")} WHERE user_id = $1 RETURNING *`,
+    vals
+  );
+  return NextResponse.json({ preferences });
 }

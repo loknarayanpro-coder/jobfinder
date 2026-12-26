@@ -3,85 +3,70 @@ import { requireAuth } from "@/lib/security/auth-guard";
 import { interviewPrepRequestSchema } from "@/lib/validation/schemas";
 import { generateInterviewQuestionsWithAI, OpenAINotConfiguredError } from "@/lib/ai/openai-service";
 import { checkQuota, incrementDailyUsage } from "@/lib/billing/plan-guard";
+import { dbQuery, dbQueryOne } from "@/lib/db/pool";
 
 export async function GET(request: Request) {
   const auth = await requireAuth(request);
   if (auth.error) return auth.error;
-  const { user, supabase } = auth.ctx;
+  const { user } = auth.ctx;
 
-  const [{ data: interviews }, { data: progress }] = await Promise.all([
-    supabase
-      .from("interviews")
-      .select("*, applications(status, jobs(title, company))")
-      .eq("user_id", user.id)
-      .order("scheduled_at", { ascending: true, nullsFirst: false }),
-    supabase
-      .from("interview_prep_progress")
-      .select("*")
-      .eq("user_id", user.id)
-      .order("updated_at", { ascending: false }),
+  const [interviews, progress] = await Promise.all([
+    dbQuery(
+      `SELECT i.*,
+              CASE WHEN a.id IS NOT NULL THEN json_build_object('status', a.status, 'jobs', json_build_object('title', j.title, 'company', j.company)) ELSE NULL END as applications
+       FROM public.interviews i
+       LEFT JOIN public.applications a ON a.id = i.application_id
+       LEFT JOIN public.jobs j ON j.id = a.job_id
+       WHERE i.user_id = $1
+       ORDER BY i.scheduled_at ASC NULLS LAST`,
+      [user.id]
+    ),
+    dbQuery("SELECT * FROM public.interview_prep_progress WHERE user_id = $1 ORDER BY updated_at DESC", [user.id]),
   ]);
 
-  return NextResponse.json({
-    interviews: interviews ?? [],
-    progress: progress ?? [],
-  });
+  return NextResponse.json({ interviews, progress });
 }
 
 export async function POST(request: Request) {
   const auth = await requireAuth(request, { rateLimit: 20 });
   if (auth.error) return auth.error;
-  const { user, supabase } = auth.ctx;
+  const { user } = auth.ctx;
 
   const body = await request.json().catch(() => null);
-
-  // Branch A: schedule an interview on an application
   if (body?.action === "schedule") {
-    const { data, error } = await supabase
-      .from("interviews")
-      .insert({
-        user_id: user.id,
-        application_id: body.applicationId || null,
-        job_id: body.jobId || null,
-        company: String(body.company || "").slice(0, 150),
-        role_title: String(body.roleTitle || "").slice(0, 150),
-        scheduled_at: body.scheduledAt || null,
-        interview_type: body.interviewType || "technical",
-        notes: String(body.notes || "").slice(0, 2000),
-      })
-      .select("*")
-      .single();
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ interview: data }, { status: 201 });
+    const interview = await dbQueryOne(
+      `INSERT INTO public.interviews (user_id, application_id, job_id, company, role_title, scheduled_at, interview_type, notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [
+        user.id,
+        body.applicationId || null,
+        body.jobId || null,
+        String(body.company || "").slice(0, 150),
+        String(body.roleTitle || "").slice(0, 150),
+        body.scheduledAt || null,
+        body.interviewType || "technical",
+        String(body.notes || "").slice(0, 2000),
+      ]
+    );
+    return NextResponse.json({ interview }, { status: 201 });
   }
 
-  // Branch B: generate AI interview preparation questions
   const parsed = interviewPrepRequestSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json(
-      { error: "Validation failed", details: parsed.error.flatten() },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "Validation failed", details: parsed.error.flatten() }, { status: 400 });
   }
 
   const quota = await checkQuota(user.id, "ai_request");
   if (!quota.allowed) {
-    return NextResponse.json(
-      { error: `Daily AI quota (${quota.limit}) reached on your ${quota.planCode} plan.` },
-      { status: 429 }
-    );
+    return NextResponse.json({ error: `Daily AI quota (${quota.limit}) reached.` }, { status: 429 });
   }
 
-  let jobDescription = parsed.data.jobDescription;
-  let company = parsed.data.company;
-  let roleTitle = parsed.data.roleTitle;
-
+  let { company, roleTitle, jobDescription } = parsed.data;
   if (parsed.data.jobId) {
-    const { data: job } = await supabase
-      .from("jobs")
-      .select("company, title, description")
-      .eq("id", parsed.data.jobId)
-      .maybeSingle();
+    const job = await dbQueryOne<any>(
+      "SELECT company, title, description FROM public.jobs WHERE id = $1",
+      [parsed.data.jobId]
+    );
     if (job) {
       company = company || job.company;
       roleTitle = roleTitle || job.title;
@@ -103,9 +88,6 @@ export async function POST(request: Request) {
     if (err instanceof OpenAINotConfiguredError) {
       return NextResponse.json({ error: err.message, code: err.code }, { status: 503 });
     }
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to generate interview questions." },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to generate questions." }, { status: 500 });
   }
 }

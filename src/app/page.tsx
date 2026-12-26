@@ -12,21 +12,17 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { FaqAccordion, ModelAccordion } from "@/components/landing/landing-interactive";
-import { isSupabaseConfigured } from "@/lib/env";
-import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { dbQuery, isDatabaseConfigured } from "@/lib/db/pool";
 import type { PlanLimits } from "@/types/database";
 
 export const dynamic = "force-dynamic";
 
 async function loadPlans(): Promise<PlanLimits[]> {
-  if (!isSupabaseConfigured()) return [];
+  if (!isDatabaseConfigured()) return [];
   try {
-    const supabase = await createServerSupabaseClient();
-    const { data } = await supabase
-      .from("plan_limits")
-      .select("*")
-      .order("price_inr_monthly", { ascending: true });
-    return (data as PlanLimits[]) ?? [];
+    return await dbQuery<PlanLimits>(
+      "SELECT * FROM public.plan_limits ORDER BY price_inr_monthly ASC"
+    );
   } catch {
     return [];
   }
@@ -217,7 +213,7 @@ export default async function LandingPage() {
             <span>Remotive</span>
             <span>Arbeitnow</span>
             <span>Adzuna API</span>
-            <span>Supabase RLS</span>
+            <span>Neon Postgres</span>
           </div>
         </div>
       </div>

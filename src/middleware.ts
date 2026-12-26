@@ -1,9 +1,18 @@
-import { type NextRequest } from "next/server";
-import { updateSession } from "@/lib/supabase/middleware";
+import { auth } from "@/lib/auth/server";
 
-export async function middleware(request: NextRequest) {
-  return await updateSession(request);
-}
+export default auth.middleware({
+  loginUrl: "/login",
+  publicRoutes: [
+    "/",
+    "/login",
+    "/register",
+    "/forgot-password",
+    "/reset-password",
+    "/api/health",
+    "/api/billing/razorpay/webhook",
+    "/images",
+  ],
+});
 
 export const config = {
   matcher: [
