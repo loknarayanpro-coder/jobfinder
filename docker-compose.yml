@@ -1,0 +1,27 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: ["redis-server", "--appendonly", "yes"]
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    restart: unless-stopped
+    env_file:
+      - .env.local
+    environment:
+      REDIS_URL: redis://redis:6379
+      WORKER_HEALTH_PORT: "4001"
+    depends_on:
+      - redis
+    ports:
+      - "4001:4001"
+
+volumes:
+  redis_data:

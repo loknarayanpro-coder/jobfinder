@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-background: #ffffff;
+  --color-surface: #f5f6f8;
+  --color-surface-elevated: #ffffff;
+  --color-mint: #10b981;
+  --color-mint-soft: #d7f5e8;
+  --color-mint-wash: #eefaf4;
+  --color-border: #e5e7eb;
+  --color-border-strong: #d1d5db;
+  --color-foreground: #111214;
+  --color-muted: #5b616b;
+  --color-subtle: #8b929c;
+  --color-primary: #0e1013;
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
+* {
+  border-color: #e5e7eb;
+}
+
+html,
+body {
+  background-color: #ffffff;
+  color: #111214;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.hero-mint-gradient {
+  background:
+    radial-gradient(65% 80% at 62% 18%, rgba(167, 243, 208, 0.72) 0%, rgba(209, 250, 229, 0.42) 45%, transparent 78%),
+    radial-gradient(50% 60% at 15% 25%, rgba(191, 239, 226, 0.65) 0%, transparent 72%),
+    radial-gradient(45% 55% at 88% 72%, rgba(167, 243, 208, 0.55) 0%, transparent 75%),
+    linear-gradient(180deg, #e7f8f1 0%, #f3fbf8 60%, #ffffff 100%);
+}
+
+.card-mint-tint {
+  background: linear-gradient(180deg, #f3f7f6 0%, #e1f8ee 55%, #cbf3e2 100%);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #f5f6f8;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
